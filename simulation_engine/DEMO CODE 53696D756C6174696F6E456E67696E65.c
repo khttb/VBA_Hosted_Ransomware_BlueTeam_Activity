@@ -22,21 +22,22 @@
                             */
 
 // Bitmask Determining Method (character pointer as argument)
-int get_bitmask(char* key)
+int get_bitmask(const char* key)
 {
     // Sum of all the characters becomes the hash.
     int hash = 0;
 
-    while(*key)
+    while (*key)
         hash += (*key++);
 
     return hash;
 }
 
 // Encryption Method (Takes the character & Arbitrary key)
-int encrypt(int c, char* key)
+int encrypt(int c, const char* key)
 {
     // This method is bit-flipping, with a hash depending on the provided key determining which bit to flip.
+    // Since XOR is symmetric, this function also handles decryption when called with the same key.
     int bitmask = get_bitmask(key);
 
     return c ^ bitmask;
@@ -73,10 +74,40 @@ int runEncrypt(int argc, char* argv[])
                             ========================================================================================
                             */
 
+// Encrypts or decrypts a file depending on its extension.
 void encrypt_file(const char *directory, const char *key)
 {
     int c;
-    FILE *file = fopen(directory, "rb");
+    int decrypting = 0;
+
+    FILE *file;
+    FILE *temp;
+
+    char new_directory[1024];
+
+    size_t directory_length = strlen(directory);
+    size_t extension_length = strlen(".locked");
+
+    // Checks whether the file already has the .locked extension.
+    if (directory_length >= extension_length &&
+        strcmp(directory + directory_length - extension_length, ".locked") == 0)
+    {
+        // If the extension exists, the file needs to be decrypted.
+        decrypting = 1;
+
+        // Removes the additional .locked extension while preserving the original file extension.
+        snprintf(new_directory, sizeof(new_directory), "%.*s",
+                 (int)(directory_length - extension_length), directory);
+    }
+    else
+    {
+        // If the extension does not exist, the file needs to be encrypted.
+        // Appends .locked to the original filename without modifying its extension.
+        snprintf(new_directory, sizeof(new_directory), "%s.locked", directory);
+    }
+
+    // Opens the original file in binary reading mode.
+    file = fopen(directory, "rb");
 
     if (file == NULL)
     {
@@ -84,8 +115,8 @@ void encrypt_file(const char *directory, const char *key)
         return;
     }
 
-    // Create a temporary file.
-    FILE *temp = fopen("temp_encrypted.tmp", "wb");
+    // Creates a temporary file to store the encrypted/decrypted contents.
+    temp = fopen("temp_encrypted.tmp", "wb");
 
     if (temp == NULL)
     {
@@ -94,15 +125,25 @@ void encrypt_file(const char *directory, const char *key)
         return;
     }
 
-    // Encrypt the original file into the temporary file.
+    // Reads the original file byte by byte until the end of the file (EOF).
     while ((c = fgetc(file)) != EOF)
     {
-        fputc(encrypt(c, (char*)key), temp);
+        // Encrypts or decrypts each byte using the provided key.
+        // XOR encryption and decryption use the same operation.
+        if (fputc(encrypt(c, key), temp) == EOF)
+        {
+            perror("File writing failed");
+            fclose(file);
+            fclose(temp);
+            remove("temp_encrypted.tmp");
+            return;
+        }
     }
 
+    // Checks whether an error occurred while reading or writing the file.
     if (ferror(file) || ferror(temp))
     {
-        perror("Encryption failed");
+        perror("Encryption/Decryption failed");
         fclose(file);
         fclose(temp);
         remove("temp_encrypted.tmp");
@@ -110,9 +151,28 @@ void encrypt_file(const char *directory, const char *key)
     }
 
     fclose(file);
-    fclose(temp);
 
-    // Replace the original file.
+    if (fclose(temp) != 0)
+    {
+        perror("Unable to close temporary file");
+        remove("temp_encrypted.tmp");
+        return;
+    }
+
+    // Checks whether the destination filename already exists to prevent overwriting another file.
+    FILE *check = fopen(new_directory, "rb");
+
+    if (check != NULL)
+    {
+        fclose(check);
+
+        fprintf(stderr, "Destination file already exists: %s\n", new_directory);
+
+        remove("temp_encrypted.tmp");
+        return;
+    }
+
+    // Removes the original file after successfully creating the temporary file.
     if (remove(directory) != 0)
     {
         perror("Unable to remove original file");
@@ -120,11 +180,18 @@ void encrypt_file(const char *directory, const char *key)
         return;
     }
 
-    if (rename("temp_encrypted.tmp", directory) != 0)
+    // Renames the temporary file to the new filename.
+    // This either adds or removes the .locked extension depending on the operation.
+    if (rename("temp_encrypted.tmp", new_directory) != 0)
     {
-        perror("Unable to replace original file");
+        perror("Unable to rename temporary file");
         return;
     }
+
+    // Displays whether the file was successfully encrypted or decrypted.
+    printf("%s: %s\n",
+           decrypting ? "Decrypted" : "Encrypted",
+           new_directory);
 }
 
 int getKey()
